@@ -19,6 +19,7 @@ Facts verified against the live TMLR API, openreview-py (`openreview.journal`) a
 - You have **1 week** from assignment for the Review Approval (see the invitation's `duedate`). After approving you have **1 week to assign 3 reviewers**.
 - Reviewers can only be assigned once the paper is `Under_Review` (the server rejects with a 400 otherwise). The move to Under Review is applied within seconds of approving.
 - **Appropriate for Review**: releases the approval to the authors and notifies them, makes the paper public, expires the form (one reply, not redoable). **Desk Reject**: needs a comment for the authors, opens a desk-rejection approval task for the Editors in Chief (due in 3 days); the paper stays out of review unless they decline. Format-violation rejections are contingent on that approval.
+- **A Desk Reject can be turned around.** Until the Editors in Chief approve it, the note is readable only by them and the AEs (not the authors). If they resolve the problem (e.g. they ask in the forum and change the submission type to Long), edit your own note with `submit_review_approval(..., replace_existing=True)`; the old comment is deleted so a stale desk-reject text is never released. The Editors in Chief write in the paper forum; check it before assuming a desk reject is final.
 - Both are editorial decisions in the user's name. Never submit one without the user's explicit choice for that paper, and show the comment text first (a Desk Reject comment goes to the authors verbatim).
 
 ## Review Approval checklist (what "appropriate for review" means)
@@ -36,6 +37,16 @@ Procedure:
 - Find reviewers: `get_reviewer_candidates(venue_id, forum_id, limit, recent_papers)`. Matches the assignment browser: affinity order, assignments, custom max, pending reviews, availability, member-only. `recent_papers` adds titles for topical-fit checks (one request per candidate).
 - Assign a pool reviewer: `assign_reviewer` (dry-run default). Posts the `Reviewers/-/Assignment` edge, the page's Assign button. Undo: `unassign_reviewer` (dry-run default; refuses if the reviewer already posted a review).
 - **Avoid**: `get_top_10_emergency_reviewers` (its load check reads edges that come back empty, so it never excludes anyone; ignores availability and pending). `invite_reviewer` is for people **outside** `TMLR/Reviewers` only (`Invite_Assignment`). `get_initial_check_status` / `submit_initial_check` are ICLR-style desk-reject forms.
+
+## Messaging a reviewer (email)
+Use `send_bulk_message` with the **per-paper** invitation; the default fallback (`TMLR/-/Edit`) returns a 403 for AEs.
+`invitation=TMLR/Paper<N>/-/Message`, `signature=~<your_profile_id>` (**not** the anonymous AE group; the invitation only allows `TMLR` or a `~` id), `parent_group=TMLR/Paper<N>/Reviewers`, `recipients=[reviewer ~id]` (must be in that group), `reply_to=~<your_profile_id>`. It resolves the recipient to the anonymous `Reviewer_xxxx` group. Show the draft first; `dry_run=True` only previews (it does not validate the invitation).
+
+## Reading the status of a batch
+- `get_inbox_summary(since=...)` is the quickest view. An `Assignment_Acknowledgement` shows up as type "Review" with an empty snippet: it is **not** a review. Open the forum (`get_submission_details`, then `jq`) to tell them apart.
+- Assigned reviewers of a paper: `get_group_members("TMLR/Paper<N>/Reviewers")`.
+- A reviewer who declines posts an `Official_Comment` ("I should not review this submission"); unassign and replace them.
+- Stale MCP server processes from earlier sessions can linger (`ps` shows several `openreview-mcp`); a new tool/parameter only appears after the session's own server is restarted.
 
 ## Reviewer pool and edges
 - Pool: group `TMLR/Reviewers` (~5k members). `TMLR/Reviewers/Archived` is separate. `get_groups(id=..., member=...)` returned nothing for real members; use the group's member list.

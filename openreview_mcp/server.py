@@ -3863,6 +3863,7 @@ def submit_review_approval(
     decision: str = "Appropriate for Review",
     comment: str = "",
     dry_run: bool = True,
+    replace_existing: bool = False,
 ) -> Dict[str, Any]:
     """
     Submit the Action Editor's Review Approval for a paper on TMLR-style venues:
@@ -3882,8 +3883,15 @@ def submit_review_approval(
 
     Refuses (status "refused", with `reasons`) when: the paper is not at
     `<venue>/Assigned_AE`, you have no Action Editor group on it, the
-    invitation is missing or expired, an approval already exists, `decision` is
-    not allowed, or a Desk Reject has no comment.
+    invitation is missing or expired, an approval already exists (unless
+    `replace_existing=True`), `decision` is not allowed, or a Desk Reject has no
+    comment.
+
+    `replace_existing=True` edits your existing approval note instead of
+    refusing, e.g. to turn a Desk Reject into "Appropriate for Review" after the
+    Editors in Chief resolved the problem (the paper must still be at
+    `Assigned_AE`). An earlier comment is deleted unless you pass a new one, so
+    a stale desk-reject text is never released to the authors with the approval.
 
     Returns `{"status": "dry_run" | "submitted" | "refused", "reasons", "decision", "effects", "note"}`.
     """
@@ -3926,8 +3934,18 @@ def submit_review_approval(
     if decision == "Desk Reject" and not comment.strip():
         reasons.append("a Desk Reject needs a comment explaining the decision to the authors")
 
-    if inv is not None and client.get_notes(invitation=inv_id):
-        reasons.append("a Review Approval already exists for this paper (the form accepts one reply)")
+    existing = client.get_notes(invitation=inv_id) if inv is not None else []
+    previous = existing[0] if existing else None
+    prev_content = (getattr(previous, "content", None) or {}) if previous else {}
+    prev_decision = (prev_content.get("under_review") or {}).get("value")
+    prev_comment = (prev_content.get("comment") or {}).get("value")
+    if previous and not replace_existing:
+        reasons.append(
+            "a Review Approval already exists for this paper (the form accepts one reply); "
+            "pass replace_existing=True to edit it"
+        )
+    if previous and replace_existing and prev_decision == decision and (prev_comment or "") == comment.strip():
+        reasons.append("the existing Review Approval already has this decision and comment")
 
     ae_groups = client.get_groups(
         prefix=f"{venue_id}/Paper{number}/Action_Editor_", signatory=client.profile.id
@@ -3954,6 +3972,14 @@ def submit_review_approval(
     note_content: Dict[str, Any] = {"under_review": {"value": decision}}
     if comment.strip():
         note_content["comment"] = {"value": comment}
+    elif previous and prev_comment:
+        note_content["comment"] = {"delete": True}  # never release a stale comment
+    if previous and replace_existing:
+        effects.insert(
+            0,
+            f"EDITS your existing approval note {previous.id} (currently '{prev_decision}')"
+            + ("; its comment is deleted" if note_content.get("comment") == {"delete": True} else ""),
+        )
     result: Dict[str, Any] = {
         "status": "refused" if reasons else "dry_run",
         "paper_number": number,
@@ -3965,13 +3991,18 @@ def submit_review_approval(
             "invitation": inv_id,
             "signatures": [signature] if signature else [],
             "content": note_content,
+            **({"id": previous.id} if previous and replace_existing else {}),
         },
     }
     if reasons or dry_run:
         return result
 
+    note_kwargs: Dict[str, Any] = {"content": note_content}
+    if previous and replace_existing:
+        note_kwargs["id"] = previous.id
+        result["note"]["id"] = previous.id
     client.post_note_edit(
-        invitation=inv_id, signatures=[signature], note=Note(content=note_content)
+        invitation=inv_id, signatures=[signature], note=Note(**note_kwargs)
     )
     result["status"] = "submitted"
     return result

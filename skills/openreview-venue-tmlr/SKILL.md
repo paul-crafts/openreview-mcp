@@ -42,6 +42,8 @@ Procedure:
 Use `send_bulk_message` with the **per-paper** invitation; the default fallback (`TMLR/-/Edit`) returns a 403 for AEs.
 `invitation=TMLR/Paper<N>/-/Message`, `signature=~<your_profile_id>` (**not** the anonymous AE group; the invitation only allows `TMLR` or a `~` id), `parent_group=TMLR/Paper<N>/Reviewers`, `recipients=[reviewer ~id]` (must be in that group), `reply_to=~<your_profile_id>`. It resolves the recipient to the anonymous `Reviewer_xxxx` group. Show the draft first; `dry_run=True` only previews (it does not validate the invitation).
 
+**Unresponsive people:** many reviewers filter OpenReview emails. The Editors in Chief's advice (from a real case): a **direct email from your own mail** is the most effective way to reach them. Get the address with `get_reviewer_emails([~id], venue_id)`; the tools cannot send outside OpenReview, so draft it for the user to send. If someone stays silent, tell the Editors in Chief with a private forum comment (readers `TMLR/Editors_In_Chief` + `TMLR/Paper<N>/Action_Editors`): they can email the reviewer, enable the decision without the missing recommendation, or (rarely, late in the process) add a reviewer.
+
 ## Reading the status of a batch
 - `get_inbox_summary(since=...)` is the quickest view. An `Assignment_Acknowledgement` shows up as type "Review" with an empty snippet: it is **not** a review. Open the forum (`get_submission_details`, then `jq`) to tell them apart.
 - Assigned reviewers of a paper: `get_group_members("TMLR/Paper<N>/Reviewers")`.
@@ -56,7 +58,7 @@ Use `send_bulk_message` with the **per-paper** invitation; the default fallback 
 - The browser's "Show reviewers available for assignment" box shows only reviewers with pending == 0, Available, no conflict **and not at quota** (assignments < custom max). The server enforces conflict, availability and pending reviews, not quota.
 - **Loads change within hours**: a reviewer who looked free in the morning had a pending review by the afternoon and was refused. Dry-run again right before posting, never assign from an old list.
 - The strongest topical matches are often at quota or have a pending review, so the browser hides them. `get_reviewer_candidates(..., include_at_quota=True)` shows who is hidden.
-- Reviewers are notified by the venue after an assignment (short delay); remove promptly if it was a mistake.
+- Assignment changes are processed **~5 minutes** after the edge is posted (`assignment_delay`, in minutes): only then does `TMLR/Paper<N>/Reviewers` change and the reviewer get the notification email. To confirm right away, read the edges: `get_all_edges(invitation="TMLR/Reviewers/-/Assignment", head=<forum>, trash=True)` shows created and deleted (`ddate`) assignments. Remove promptly if an assignment was a mistake.
 
 ## Rate limits (real incident)
 - The client spaces requests >= 0.5 s apart. A 429 pauses *all* requests with exponential backoff: one run sat out **2216 s (~37 min)** after repeated full-table scans.

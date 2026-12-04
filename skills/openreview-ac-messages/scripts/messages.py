@@ -91,9 +91,10 @@ def lint(w, max_forum, max_title, signoff, no_author_replies=False):
             problems.append((mid, f"does not end with sign-off {signoff!r}"))
         if m.get("channel") == "email" and "**" in body:
             problems.append((mid, "markdown bold in an email (emails may arrive as plain text; bold only in forum posts)"))
+        headings = {c.get("text", "") for c in m.get("claims", []) or [] if c.get("kind") == "heading"}
         for span in re.findall(r"\*\*([^*\n]+)\*\*", body):
-            if span not in m.get("to", []):
-                problems.append((mid, f"bold on {span[:40]!r}: use bold sparingly, only for reviewer IDs"))
+            if span not in m.get("to", []) and span not in headings:
+                problems.append((mid, f"bold on {span[:40]!r}: bold only section labels (and reviewer IDs)"))
         for ln in body.splitlines():
             if re.match(r"^\s*\d+[.)]\s", ln) and "**" in ln:
                 problems.append((mid, f"bold inside numbered list: {ln[:60]!r}"))

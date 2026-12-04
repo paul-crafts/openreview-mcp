@@ -39,7 +39,7 @@ All five `openreview-ac-*` skills must be installed side by side.
   - **Accept-side reviewers:** asked whether the strengths outweigh the concerns. A lone most-positive reviewer is asked whether they would adjust their assessment or champion the work.
   - **Silent reviewers:** one encouraging line.
   - **Closing:** "Please share your view on these points here, respond to each other, and work to reach an agreement on acceptance or rejection."
-  - **Format:** reviewer IDs in bold; plain ASCII otherwise.
+  - **Format:** reviewer IDs in backticks (`` `Rv1a` ``), outside quotes; plain ASCII otherwise, no bold.
 - **Email to each reviewer silent since the rebuttal, about 100 words.** It thanks them and says a discussion has started in the forum. Then an "In short, ..." TL;DR: ratings, main open points, their own concern. Then a request to share their view there. If the Program Chairs left an AI-use note on their review, one line about it. No quotes or references. Send it after the thread.
 - **Final wave (near the deadline):** each reviewer is asked for an explicit accept or reject and a matching rating.
 
@@ -75,7 +75,7 @@ python3 -I S/messages.py verify <wave>.json --no-factcheck --no-author-replies -
   --pdf-text-dir <ws>/ac_discussion/pdf_text --dossiers <ws>/ac_discussion
 ```
 The mechanical checks cover:
-- **Style lint:** ASCII, sign-off, bold only on reviewer IDs in forum posts and never in emails.
+- **Style lint:** ASCII, sign-off, no bold except on reviewer IDs (the style is now backticks around IDs, never inside quotes), nothing in emails.
 - **Coverage:** every sentence has a claims entry.
 - **Quotes:**
   - every quote is verbatim, correctly attributed, and from a note the recipients can read;
@@ -122,7 +122,7 @@ Run `verify` without `--no-factcheck`. Passing texts get a `verified` event in `
    - The bulk tools are always blocked.
 6. **Send** one call at a time, with the `print-args` arguments and `dry_run` false. After each success, run `python3 -I S/messages.py log-sent <wave>.json --id <id> --note-id <returned id>`. It records the send in the ledger and `sent_log.md`.
 
-Report what was sent, to whom (anonymous IDs only) and the returned ids. Then refresh the dashboard.
+Send one call at a time with a short pause between posts (rate limits). Report what was sent, to whom (anonymous IDs only) and the returned ids. Then pull the forum again and run `python3 -I S/check_posted.py <wave>.json --dump-dir <dump>`: each posted note must match its verified text, with no Authors among the readers. Then refresh the dashboard.
 
 ### 6. Follow up
 

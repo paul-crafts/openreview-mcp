@@ -61,7 +61,7 @@ The orchestrator fills in:
 **Everything**
 - No request for new author work when the venue profile says authors can no longer reply.
 - Nothing that could reveal an identity.
-- Sentences that state the AC's own judgment or stance ("I would not penalize ...", "... does not look anonymized") are opinion. Accept them if they are clearly worded as opinion and the facts they rest on are right.
+- Sentences that state the AC's own judgment or stance ("I would not penalize ...", "... does not look anonymized", a recommendation) are opinion: give them the status **ac-judgment** if they are clearly worded as opinion and the facts they rest on are right.
 - "Thank you for your reviews and for engaging with the rebuttal", addressed to everyone together, is a courtesy.
 
 ## Output: `WAVE_DIR/<id>.factcheck.json` (one per message; write nothing else)
@@ -70,7 +70,7 @@ The orchestrator fills in:
 {"id": "<id>",
  "sha256": "<sha256 of the exact .md text you checked>",
  "verdict": "pass or fail",
- "sentences": [{"text": "<sentence>", "status": "supported|unsupported|misleading|courtesy", "note": "<at most 20 words; required unless supported/courtesy>"}]}
+ "sentences": [{"text": "<sentence>", "status": "supported|unsupported|misleading|courtesy|ac-judgment", "note": "<at most 20 words; required unless supported/courtesy>"}]}
 ```
 
 Compute the hash exactly like this:
@@ -78,7 +78,7 @@ Compute the hash exactly like this:
 python3 -I -c "import hashlib,sys; t=open(sys.argv[1],encoding='utf-8').read().replace('\r\n','\n').strip(); print(hashlib.sha256(t.encode()).hexdigest())" WAVE_DIR/<id>.md
 ```
 
-`verdict` is `pass` only if every sentence is supported or courtesy. Overwrite any older report for the same id.
+`verdict` is `pass` only if every sentence is supported, courtesy or ac-judgment. Overwrite any older report for the same id.
 
 ## Hard rules
 

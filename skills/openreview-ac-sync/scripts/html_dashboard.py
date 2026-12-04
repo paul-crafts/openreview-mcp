@@ -130,14 +130,93 @@ def messages_by_paper(ws):
                 status = "fact-checked, verify pending"
             if fc and fc.get("sha256") == h:
                 issues = [{"text": x.get("text", ""), "status": x.get("status"), "note": x.get("note", "")}
-                          for x in fc.get("sentences", []) if x.get("status") not in ("supported", "courtesy")]
+                          for x in fc.get("sentences", []) if x.get("status") not in ("supported", "courtesy", "ac-judgment")]
+            edp = os.path.join(wdir, f"{mid}.edited.md")
             out.setdefault(m.get("paper"), []).append({
                 "id": mid, "wave": wave.get("wave"), "wave_file": os.path.basename(w), "type": m.get("type"),
+                "edited_text": _read(edp) if os.path.exists(edp) else None,
                 "channel": m.get("channel"), "to": m.get("to", []), "subject": m.get("subject", ""),
                 "body": body, "status": status, "issues": issues,
                 "n_claims": len(m.get("claims", []) or []),
             })
     return out
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def metareviews_by_paper(ws):
+    """The AC's meta-review drafts: {paper number: draft entry}. Files, all in <ws>/metareviews/:
+       <num>_draft.md             the draft text
+       <num>_draft.edited.md      the user's edit from the review page
+       <num>_draft.factcheck.json an independent fact-check of the exact draft text (sha256, verdict, sentences)
+       <num>_refine_quotes.json   the evidence per sentence ({"audit": [{"sentence", "text", "tag", "quotes"}]})
+       <num>_tldr.json            the verbatim-quote TL;DR ({"tldr": {"lean", "lines": [{"label", "quotes"}]}})
+       <num>_preamble.edited.md   the user's edit of the preamble of the forum post that shares the draft
+    The forum post itself (<num>-metareview in a message wave) is attached in build_page."""
+    out = {}
+    for p in sorted(glob.glob(os.path.join(ws, "metareviews", "*_draft.md"))):
+        m = re.match(r"(\d+)_draft\.md$", os.path.basename(p))
+        if not m:
+            continue
+        num, base = int(m.group(1)), p[:-len("_draft.md")]
+        body = _read(p)
+        fcp = base + "_draft.factcheck.json"
+        fc = load_json(fcp) if os.path.exists(fcp) else None
+        h = _norm_sha(body)
+        if fc is None:
+            status = "not fact-checked"
+        elif fc.get("sha256") != h:
+            status = "fact-check outdated"
+        elif fc.get("verdict") != "pass":
+            status = "fact-check failed"
+        else:
+            status = "fact-checked"
+        issues = [{"text": x.get("text", ""), "status": x.get("status"), "note": x.get("note", "")}
+                  for x in (fc or {}).get("sentences", []) if fc and fc.get("sha256") == h
+                  and x.get("status") not in ("supported", "courtesy", "ac-judgment")]
+        ed = base + "_draft.edited.md"
+        aud, tl = base + "_refine_quotes.json", base + "_tldr.json"
+        out[num] = {"id": f"meta-{num}", "paper": num, "channel": "meta-review", "to": [], "subject": "Meta-review draft",
+                    "body": body, "status": status, "issues": issues,
+                    "edited_text": _read(ed) if os.path.exists(ed) else None,
+                    "preamble_edited": _read(base + "_preamble.edited.md") if os.path.exists(base + "_preamble.edited.md") else None,
+                    "closing_edited": _read(base + "_closing.edited.md") if os.path.exists(base + "_closing.edited.md") else None,
+                    "audit": load_json(aud).get("audit", []) if os.path.exists(aud) else [],
+                    "tldr": (load_json(tl).get("tldr") or {}).get("lines", []) if os.path.exists(tl) else []}
+    # the final meta-reviews (metareviews/final/<num>_draft.md): the draft updated with the reviewers' reactions
+    for p in sorted(glob.glob(os.path.join(ws, "metareviews", "final", "*_draft.md"))):
+        m = re.match(r"(\d+)_draft\.md$", os.path.basename(p))
+        if not m or int(m.group(1)) not in out:
+            continue
+        num, base = int(m.group(1)), p[:-len("_draft.md")]
+        fcp = os.path.join(ws, "metareviews", "final", "factcheck_final.json")
+        ok = os.path.exists(fcp) and ((load_json(fcp).get("papers") or {}).get(str(num)) or {}).get("verdict") == "pass"
+        ed = base + "_draft.edited.md"
+        out[num]["final"] = {"id": f"final-{num}", "paper": num, "channel": "meta-review-final", "to": [], "subject": "Final meta-review",
+                             "body": _read(p), "status": "fact-checked" if ok else "not fact-checked", "issues": [],
+                             "edited_text": _read(ed) if os.path.exists(ed) else None}
+    return out
+
+
+def post_preamble(body, leads=("Here is the draft.", "Here is the draft:")):
+    """The AC's preamble of a share post: the paragraphs between the greeting and the lead line."""
+    parts = [x.strip() for x in (body or "").split("\n\n")]
+    lead = next((x for x in leads if x in parts), None)
+    return "\n\n".join(parts[1:parts.index(lead)]) if lead else ""
+
+
+def post_closing(body, draft):
+    """The AC's closing of a share post: the paragraphs between the draft and the sign-off."""
+    body, draft = body or "", (draft or "").strip()
+    i = body.find(draft) if draft else -1
+    if i < 0:
+        return ""
+    rest = body[i + len(draft):].strip()
+    j = rest.rfind("Thank you,")
+    return rest[:j].strip() if j >= 0 else ""
 
 
 def feedback_state(ws):
@@ -239,6 +318,7 @@ def build_page(a, token=None):
     ws = a.workspace_dir or os.path.dirname(os.path.abspath(a.out))
     papers = db.collect(a)
     msgs, pdfs, notes = messages_by_paper(ws), pdf_summary(ws), notes_rows(ws)
+    metas = metareviews_by_paper(ws)
     fb = feedback_state(ws)
     for P in papers:
         dpath = os.path.join(ws, f"{P['number']}_dossier.json")
@@ -248,6 +328,16 @@ def build_page(a, token=None):
         P["messages"] = msgs.get(P["number"], [])
         for x in P["messages"]:
             x["feedback"] = fb.get(x["id"])
+        P["metareview"] = metas.get(P["number"])
+        if P["metareview"]:
+            P["metareview"]["feedback"] = fb.get(P["metareview"]["id"])
+            if P["metareview"].get("final"):
+                P["metareview"]["final"]["feedback"] = fb.get(P["metareview"]["final"]["id"])
+            post = next((x for x in P["messages"] if x["id"] == f"{P['number']}-metareview"), None)
+            if post:
+                P["metareview"]["post"] = {k: post[k] for k in ("id", "status", "body", "to", "subject", "issues")}
+                P["metareview"]["preamble"] = post_preamble(post["body"])
+                P["metareview"]["closing"] = post_closing(post["body"], P["metareview"]["body"])
         P["pdf"] = pdfs.get(P["number"])
         P["notes"] = notes.get(P["number"])
         P["thread"] = [] if P["excluded"] else thread(a.dump_dir, P["ref"])
@@ -329,6 +419,7 @@ details.item>summary::-webkit-details-marker{display:none}
 details.item>summary::before{content:"▸";color:var(--muted)}details.item[open]>summary::before{content:"▾"}
 button.copy{margin:6px 0;font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:0;box-shadow:0 0 0 1px var(--ring);background:var(--surface);color:var(--ink);cursor:pointer}
 button.copy:hover{box-shadow:0 0 0 1px var(--muted)}
+textarea.body.pre{min-height:5em}
 pre.msg{white-space:pre-wrap;background:var(--page);border-radius:8px;padding:10px 12px;box-shadow:0 0 0 1px var(--ring);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
 .post{border-left:3px solid var(--axis);padding:4px 0 4px 12px;margin:10px 0}
 .post.reviewer{border-left-color:var(--for)}.post.authors{border-left-color:var(--muted)}.post.ac{border-left-color:var(--warn)}
@@ -404,7 +495,7 @@ const valChip = v => iconChip({'verified true':['✓','var(--against)'],'partly 
 const resChip = v => iconChip({'verified in revision':['✓','var(--good)'],'rebuttal only':['⚠','var(--warn)'],'not in revision':['✗','var(--critical)'],'promise only':['⚠','var(--warn)'],'not verified':['–','var(--muted)'],'n/a':['·','var(--muted)']}, v);
 const statusChip = c => el('span',{}, c.status||'-', c.status_source ? el('span',{class:'muted'}, ' ('+(c.status_source==='AC inferred'?'AC inferred':'reviewer')+')') : null);
 const MSG_STATUS = {'sent':['✓','var(--good)'],'approved':['✓','var(--for)'],'verified':['✓','var(--good)'],
-  'fact-checked, verify pending':['·','var(--muted)'],'fact-check outdated':['!','var(--warn)'],'fact-check failed':['✗','var(--critical)'],
+  'fact-checked, verify pending':['·','var(--muted)'],'fact-checked':['✓','var(--good)'],'fact-check outdated':['!','var(--warn)'],'fact-check failed':['✗','var(--critical)'],
   'not fact-checked':['–','var(--muted)']};
 const msgStatus = st => iconChip(MSG_STATUS, st);
 function msgBlock(x, label){
@@ -415,10 +506,11 @@ function msgBlock(x, label){
     el('pre',{class:'msg'}, x.body));
 }
 // The raw markdown is shown as-is (bold markers included), so selecting and copying it gives exactly what to paste in the forum.
-function copyBtn(src){
-  const b = el('button',{type:'button',class:'copy'}, 'Copy markdown');
+function copyBtn(src, label){
+  label = label || 'Copy markdown';
+  const b = el('button',{type:'button',class:'copy'}, label);
   b.addEventListener('click', () => {
-    const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy markdown'; }, 1500); };
+    const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = label; }, 1500); };
     const fallback = () => { const t = el('textarea',{style:'position:fixed;opacity:0'}); t.value = typeof src==='function' ? src() : src; document.body.append(t); t.select(); try { document.execCommand('copy'); done(); } finally { t.remove(); } };
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(typeof src==='function' ? src() : src).then(done, fallback); else fallback();
   });
@@ -438,31 +530,50 @@ function reviewerChip(r){
 
 /* ---------- action items ---------- */
 const FB_LABEL = {'satisfied':'You: satisfied','needs-changes':'You: needs changes','comment':'You: commented','addressed':'Addressed - please re-check'};
+const chLabel = x => x.channel==='meta-review-final' ? 'FINAL meta-review, updated with the reviewers\' reactions (you paste it into the form)' : x.channel==='meta-review' ? 'meta-review draft (you post it yourself)' : (x.channel==='forum' ? 'forum thread to ' : 'email to ')+(x.to||[]).join(', ');
+function allFinal(){ return D.papers.map(P => P.metareview && P.metareview.final ? Object.assign({ptitle:P.title}, P.metareview.final) : null).filter(Boolean); }
+function allMeta(){ return D.papers.map(P => P.metareview ? Object.assign({ptitle:P.title}, P.metareview) : null).filter(Boolean); }
 function allDrafts(){ return D.papers.flatMap(P => (P.messages||[]).map(x => Object.assign({paper:P.number, ptitle:P.title}, x))); }
 function mine(x){ return (x.feedback||{}).status || null; }
+// the forum post that shares a meta-review draft is reviewed on the draft's card
+function metaFor(x){ const P = D.papers.find(p => p.number===x.paper); return (P && P.metareview && x.id===P.number+'-metareview') ? P.metareview : null; }
 function bucket(x){
   if (x.status==='sent') return 'sent';
-  const f = mine(x);
+  const f = mine(metaFor(x) || x);
   if (f==='satisfied') return 'ready';
   if (f==='needs-changes' || f==='comment') return 'changes';
   return 'review';   // includes 'addressed': the assistant changed it, you re-check
 }
-async function saveFeedback(x, status, comment, text){
+async function saveFeedback(x, status, comment, text, preamble, closing){
   const r = await fetch('/api/feedback', {method:'POST', headers:{'Content-Type':'application/json','X-Token':D.token},
-    body: JSON.stringify({id:x.id, status, comment, text})});
+    body: JSON.stringify({id:x.id, status, comment, text, preamble, closing})});
   if (!r.ok) throw new Error(await r.text());
-  const e = await r.json(); x.feedback = Object.assign({}, x.feedback||{}, e); return e;
+  const e = await r.json();
+  // the action-item lists are rebuilt from D on every draw, so update the source object too, not only this copy
+  for (const o of new Set([x, sourceOf(x)])) if (o){
+    o.feedback = Object.assign({}, o.feedback||{}, e);
+    o.edited_text = e.text || null;
+    if (x.id.startsWith('meta-')){ o.preamble_edited = e.preamble || null; o.closing_edited = e.closing || null; }
+  }
+  return e;
+}
+function sourceOf(x){
+  const P = D.papers.find(p => p.number===x.paper);
+  if (!P) return null;
+  if (P.metareview && P.metareview.id===x.id) return P.metareview;
+  if (P.metareview && P.metareview.final && P.metareview.final.id===x.id) return P.metareview.final;
+  return (P.messages||[]).find(m => m.id===x.id) || null;
 }
 function draftCard(x){
   const f = x.feedback || {};
   const card = el('div',{class:'draft'+(mine(x)==='satisfied'?' mine-ok':(mine(x)==='needs-changes'?' mine-chg':''))});
-  put(card, el('div',{class:'hd'}, el('b',{}, x.id), el('span',{class:'sub'}, (x.channel==='forum' ? 'forum thread to ' : 'email to ')+(x.to||[]).join(', ')),
+  put(card, el('div',{class:'hd'}, el('b',{}, x.id), el('span',{class:'sub'}, chLabel(x)),
     msgStatus(x.status), f.status ? el('span',{class:'chip'}, FB_LABEL[f.status]||f.status) : null,
     el('a',{href:'#p'+x.paper}, 'paper '+x.paper)));
   put(card, el('div',{class:'sub'}, x.subject));
   if ((x.issues||[]).length) put(card, el('div',{class:'lbl'}, 'Fact-check issues'), x.issues.map(i => el('blockquote',{class:'against'}, el('span',{class:'who'}, i.status), i.text, i.note ? ' - '+i.note : '')));
   if (f.status==='addressed' && f.comment) put(card, el('div',{class:'note'}, 'Assistant: '+f.comment));
-  const current = f.text || x.body;
+  const current = f.text || x.edited_text || x.body;
   if (!D.interactive){
     put(card, copyBtn(current), el('pre',{class:'msg'}, current));
     if (x.status!=='sent') put(card, el('div',{class:'note'}, 'To comment, edit or mark it satisfied, open this page through review_server.py.'));
@@ -485,6 +596,67 @@ function draftCard(x){
     body.value!==x.body ? el('div',{class:'note'}, 'Edited: the assistant re-verifies and fact-checks edits before they can be sent.') : null);
   return card;
 }
+function metaEvidence(x){
+  const box = el('div',{});
+  if ((x.audit||[]).length) put(box, el('details',{}, el('summary',{}, 'Evidence for each sentence ('+x.audit.length+')'),
+    x.audit.map(a => el('div',{class:'item'}, el('div',{}, el('b',{}, a.sentence+'. '), a.tag ? el('span',{class:'chip'}, a.tag) : null, ' '+a.text), qs(a.quotes)))));
+  if ((x.tldr||[]).length) put(box, el('details',{}, el('summary',{}, 'Verbatim TL;DR it is built from'), x.tldr.map(l => [el('div',{class:'lbl'}, l.label), qs(l.quotes)])));
+  return box;
+}
+// A meta-review draft and the forum post that shares it with the reviewers: the preamble (post only) and the
+// draft are both editable; one verdict covers both. Sending the post still needs "send <num>-metareview" in the chat.
+function metaCard(x){
+  const f = x.feedback || {}, post = x.post || null, sent = !!(post && post.status==='sent');
+  const card = el('div',{class:'draft'+(mine(x)==='satisfied'?' mine-ok':(mine(x)==='needs-changes'?' mine-chg':''))});
+  put(card, el('div',{class:'hd'}, el('b',{}, 'Meta-review draft, paper '+x.paper),
+    el('span',{class:'sub'}, 'draft'), msgStatus(x.status),
+    post ? [el('span',{class:'sub'}, 'forum post '+post.id+' to '+(post.to||[]).join(', ')), msgStatus(post.status)] : null,
+    f.status ? el('span',{class:'chip'}, FB_LABEL[f.status]||f.status) : null, el('a',{href:'#p'+x.paper}, 'paper '+x.paper)));
+  const issues = [...(x.issues||[]), ...((post && post.issues)||[])];
+  if (issues.length) put(card, el('div',{class:'lbl'}, 'Fact-check issues'), issues.map(i => el('blockquote',{class:'against'}, el('span',{class:'who'}, i.status), i.text, i.note ? ' - '+i.note : '')));
+  if (f.status==='addressed' && f.comment) put(card, el('div',{class:'note'}, 'Assistant: '+f.comment));
+  const pre0 = x.preamble || '', preCur = f.preamble || x.preamble_edited || pre0;
+  const clo0 = x.closing || '', cloCur = f.closing || x.closing_edited || clo0;
+  const cloLbl = el('div',{class:'lbl'}, 'Closing of the forum post (to the reviewers; not part of the meta-review)');
+  const cur = f.text || x.edited_text || x.body;
+  const preLbl = el('div',{class:'lbl'}, 'Preamble of the forum post (to the reviewers; not part of the meta-review)');
+  const draftLbl = el('div',{class:'lbl'}, 'Meta-review draft (what you paste into the meta-review form)');
+  const notes = el('div',{class:'note'}, 'Drafted by the assistant at your request, from verified quotes. Sentences tagged "AC judgment" (the recommendation) are proposals for you to rewrite. You post the meta-review yourself in the Meta_Review form; check the venue\'s policy on LLM help for ACs first.');
+  if (!D.interactive || sent){
+    if (post) put(card, preLbl, el('pre',{class:'msg'}, preCur));
+    put(card, draftLbl, el('div',{class:'row'}, copyBtn(cur, 'Copy meta-review'), post ? copyBtn(post.body, 'Copy forum post') : null), el('pre',{class:'msg'}, cur));
+    if (post && cloCur) put(card, cloLbl, el('pre',{class:'msg'}, cloCur));
+    if (!D.interactive && !sent) put(card, el('div',{class:'note'}, 'To comment, edit or mark it satisfied, open this page through review_server.py.'));
+    put(card, notes, metaEvidence(x));
+    return card;
+  }
+  const preBox = el('textarea',{class:'body pre','aria-label':'Preamble of the forum post'}); preBox.value = preCur;
+  const body = el('textarea',{class:'body','aria-label':'Meta-review draft'}); body.value = cur;
+  const cloBox = el('textarea',{class:'body pre','aria-label':'Closing of the forum post'}); cloBox.value = cloCur;
+  const cmt = el('textarea',{class:'cmt',placeholder:'Comment for the assistant (optional)','aria-label':'Comment'}); cmt.value = (f.status!=='addressed' && f.comment) || '';
+  const msg = el('span',{class:'saved'});
+  const edits = () => [body.value !== x.body ? body.value : null, (post && preBox.value.trim() !== pre0.trim()) ? preBox.value : null,
+                       (post && cloBox.value.trim() !== clo0.trim()) ? cloBox.value : null];
+  const send = async (status) => {
+    const [t, p, c] = edits();
+    try { await saveFeedback(x, status, cmt.value || null, t, p, c); msg.textContent = 'Saved'; draw(); }
+    catch(e){ msg.textContent = 'Not saved: '+e.message; msg.style.color = 'var(--critical)'; }
+  };
+  const ok = el('button',{class:'btn ok',type:'button'}, 'Satisfied'); ok.addEventListener('click', () => send('satisfied'));
+  const chg = el('button',{class:'btn chg',type:'button'}, 'Needs changes'); chg.addEventListener('click', () => send('needs-changes'));
+  const sv = el('button',{class:'btn',type:'button'}, 'Save comment / edit'); sv.addEventListener('click', () => { const [t, p, c] = edits(); send(mine(x)==='satisfied' && !t && !p && !c ? 'satisfied' : 'comment'); });
+  const rs = el('button',{class:'btn',type:'button'}, 'Reset to verified text'); rs.addEventListener('click', () => { body.value = x.body; preBox.value = pre0; cloBox.value = clo0; });
+  if (post) put(card, preLbl, preBox);
+  put(card, draftLbl, body);
+  if (post) put(card, cloLbl, cloBox);
+  put(card, cmt, el('div',{class:'row'}, ok, chg, sv, rs, copyBtn(() => body.value, 'Copy meta-review'),
+    post ? copyBtn(post.body, 'Copy forum post (verified text)') : null, msg));
+  const [t0, p0, c0] = edits();
+  if (t0 || p0 || c0) put(card, el('div',{class:'note'}, 'Edited: the assistant rebuilds the forum post, re-verifies and fact-checks it before it can be sent.'));
+  if (mine(x)==='satisfied' && post) put(card, el('div',{class:'note'}, 'To post it to the reviewers, paste in the chat:'), el('div',{class:'sendline'}, 'send '+post.id));
+  put(card, notes, metaEvidence(x));
+  return card;
+}
 let draw = () => {};
 function actionsView(){
   const m = el('div',{class:'acts'});
@@ -494,23 +666,30 @@ function actionsView(){
     ds.forEach(x => by[bucket(x)].push(x));
     put(m, el('h2',{}, 'Action items'), el('div',{class:'sub'}, D.interactive ? 'Edits and comments are saved to the workspace for the assistant. Sending still needs your "send <ids>" in the chat.'
       : 'Read-only copy. Run review_server.py to comment, edit and mark drafts satisfied.'));
-    const sec = (title, list, extra) => { if (!list.length && !extra) return; put(m, el('h3',{}, title, el('span',{class:'n'}, String(list.length))), extra||null, list.map(draftCard)); };
-    sec('To review', by.review);
-    sec('Needs changes (your comments)', by.changes);
-    sec('Ready to send', by.ready, by.ready.length ? [el('div',{class:'note'}, 'Paste this line in the chat to send them:'),
-      el('div',{class:'sendline'}, 'send '+by.ready.map(x => x.id).join(' '))] : null);
+    const own = list => list.filter(x => !metaFor(x));   // share posts are shown on their meta-review card
+    const sec = (title, list, extra, n) => { if (!list.length && !extra) return; put(m, el('h3',{}, title, el('span',{class:'n'}, String(n===undefined ? list.length : n))), extra||null, list.map(draftCard)); };
+    const finals = allFinal();
+    if (finals.length) put(m, el('h3',{}, 'Final meta-reviews', el('span',{class:'n'}, String(finals.length))),
+      el('div',{class:'sub'}, 'The shared drafts updated with the reviewers\' endorsements or silence. Check, edit, and mark each Satisfied; you submit the text with the assistant (submit_meta_review) or paste it into the Meta_Review form yourself. Nothing on this page posts anything.'), finals.map(draftCard));
+    const metas = allMeta();
+    if (metas.length) put(m, el('h3',{}, 'Meta-review drafts', el('span',{class:'n'}, String(metas.length))),
+      el('div',{class:'sub'}, 'Each card holds the forum post that shares the draft with the reviewers: its preamble, then the draft.'), metas.map(metaCard));
+    sec('To review', own(by.review));
+    sec('Needs changes (your comments)', own(by.changes));
+    sec('Ready to send', own(by.ready), by.ready.length ? [el('div',{class:'note'}, 'Paste this line in the chat to send them'+(by.ready.length > own(by.ready).length ? ' (including the meta-review posts marked satisfied above)' : '')+':'),
+      el('div',{class:'sendline'}, 'send '+by.ready.map(x => x.id).join(' '))] : null, by.ready.length);
     const rp = D.replies||[];
     if (rp.length){
       put(m, el('h3',{}, 'New reviewer replies since your messages', el('span',{class:'n'}, String(rp.length))));
       put(m, rp.map(r => el('div',{class:'post reviewer'}, el('div',{class:'h'}, el('b',{}, r.who), ' on ', el('a',{href:'#p'+r.paper}, 'paper '+r.paper), ' · '+r.date+(r.visible?'':' · not visible to all reviewers')), el('div',{class:'f'}, r.text))));
     }
     if (by.sent.length) put(m, el('details',{}, el('summary',{}, 'Sent ('+by.sent.length+')'), by.sent.map(x => el('div',{class:'sub'}, x.id+' · '+(x.to||[]).join(', ')+' · '+x.subject))));
-    if (!ds.length && !rp.length) put(m, el('div',{class:'note'}, 'Nothing to do right now.'));
+    if (!ds.length && !rp.length && !metas.length) put(m, el('div',{class:'note'}, 'Nothing to do right now.'));
   };
   draw();
   return m;
 }
-function nOpen(){ return allDrafts().filter(x => x.status!=='sent' && mine(x)!=='satisfied').length + (D.replies||[]).length; }
+function nOpen(){ return allDrafts().filter(x => !metaFor(x) && x.status!=='sent' && mine(x)!=='satisfied').length + allMeta().filter(x => mine(x)!=='satisfied').length + allFinal().filter(x => mine(x)!=='satisfied').length + (D.replies||[]).length; }
 
 /* ---------- sidebar ---------- */
 function rank(P){ if (P.excluded) return 99; const l = lean(P); return l ? ORDER.indexOf(l) : 50; }
@@ -546,6 +725,8 @@ function paperView(P){
     el('div',{class:'chips'}, el('span',{class:'chip'}, 'Lean: ', leanChip(lean(P))), revs.map(reviewerChip),
       el('span',{class:'chip muted'}, 'mean '+fmt(P.mean)+(D.boundary!==null?' · boundary '+fmt(D.boundary):''))));
   if (P.excluded){ put(m, el('p',{class:'muted'}, 'Excluded: '+P.venueid)); return m; }
+  if (P.metareview && P.metareview.final) put(m, el('h3',{}, 'Final meta-review'), draftCard(Object.assign({paper:P.number}, P.metareview.final)));
+  if (P.metareview) put(m, el('h3',{}, 'Meta-review draft (as shared with the reviewers)'), metaCard(P.metareview));
 
   /* 1. concerns, grouped (validity / importance / status / reviewer) */
   const concerns = d.concerns || [];

@@ -75,8 +75,9 @@ This is for a policy issue such as an anonymity leak, readable by the SAC and PC
 ## Style (all messages)
 
 - Warm, plain English, never pushy. Never write "I have not seen a reply from you". Address reviewers only by their anonymous ID.
+- No semicolons, colons or double dashes outside quotes. Use a period when both parts stand alone, or a joining word (", and", ", while"). Change nothing else, and add no filler phrases.
 - Plain ASCII markdown: paragraphs, and `- ` lists if needed. No headings, tables, code or HTML. Straight quotes and `-` dashes.
-- **Bold:** in forum posts, bold every reviewer ID in the body (`**Rv1a**`), but not in the greeting or inside quotes. Bold nothing else, and nothing in emails.
+- **Reviewer IDs:** in forum posts and meta-reviews, wrap every reviewer ID in backticks (`` `Rv1a` ``), greeting included, but never inside quotes (quotes stay verbatim). No bold anywhere. Emails stay plain text.
 - Copy quotes exactly from a dossier quote object, `PLAN.latest_visible_note` or the forum dump, ASCII-folded: curly quotes become straight, long dashes become `-`, and `±` becomes `+/-`. Never present a reviewer's question to the authors as their position.
 - Sign off with `Thank you,` and then the profile's sign-off (default `Your Area Chair`) on its own line.
 - Subjects: `Reviewer-AC discussion: accept or reject?` (decide), `Reviewer-AC discussion: confirming the recommendation` (verify), `Paper <num>: reviewer discussion` (email; final wave: `Paper <num>: your final recommendation`).

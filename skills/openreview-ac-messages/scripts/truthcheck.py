@@ -25,7 +25,7 @@ or the claims file must say why not in "author_replies_not_mentioned" (the fact-
 confirms the reason, for example "thanks only").
 An independent fact-checker subagent writes `<id>.factcheck.json`:
 {"id": "...", "sha256": "<sha256 of the exact text it checked>", "verdict": "pass" | "fail",
- "sentences": [{"text": "...", "status": "supported" | "courtesy" | "unsupported" | "misleading", "note": "..."}]}
+ "sentences": [{"text": "...", "status": "supported" | "courtesy" | "ac-judgment" | "unsupported" | "misleading", "note": "..."}]}
 
 `verify` passes a message only if: lint passes; every sentence of the text is covered by a
 claims entry (except greetings and sign-off); every fact/quote entry has support; every
@@ -94,7 +94,8 @@ def units(body):
                 inq = not inq
             at_end = i + 1 == len(para) or para[i + 1] in " \n"
             closes_quote = ch == '"' and not inq and i > 0 and para[i - 1] in ".?!"
-            if at_end and ((not inq and ch in ".?!") or closes_quote):
+            closes_bold = ch == "*" and i > 1 and para[i - 1] == "*" and para[i - 2] in ".?!"  # "**Label.** Text"
+            if at_end and ((not inq and ch in ".?!") or closes_quote or (not inq and closes_bold)):
                 if buf.strip():
                     out.append(buf.strip())
                 buf = ""
@@ -315,8 +316,8 @@ def verify(w, wave_json, a, lint_fn):
                 fc = json.load(fh)
             if fc.get("sha256") != sha(body):
                 probs.append("fact-check report is for a different version of the text (re-run the fact-checker)")
-            elif fc.get("verdict") != "pass" or any(s.get("status") not in ("supported", "courtesy") for s in fc.get("sentences", [])):
-                bad = [s.get("text", "")[:60] for s in fc.get("sentences", []) if s.get("status") not in ("supported", "courtesy")]
+            elif fc.get("verdict") != "pass" or any(s.get("status") not in ("supported", "courtesy", "ac-judgment") for s in fc.get("sentences", [])):
+                bad = [s.get("text", "")[:60] for s in fc.get("sentences", []) if s.get("status") not in ("supported", "courtesy", "ac-judgment")]
                 probs.append(f"fact-checker did not pass it: {bad[:3]}")
         if probs:
             print(f"FAIL {mid}")

@@ -6,6 +6,9 @@ the text. The server writes nothing to OpenReview and has no OpenReview access.
 What it writes (and nothing else):
   <ac_dir>/messages/feedback.jsonl                append-only: {"ts", "id", "status", "comment", "edited"}
   <ac_dir>/messages/<wave dir>/<id>.edited.md     the user's edited text (the verified <id>.md is never touched)
+  <ac_dir>/metareviews/<num>_draft.edited.md      the same for a meta-review draft (feedback id meta-<num>)
+  <ac_dir>/metareviews/<num>_preamble.edited.md   the user's edit of the preamble of the post that shares that draft
+  <ac_dir>/metareviews/<num>_closing.edited.md    the same for the closing (after the draft, before the sign-off)
 
 The assistant reads them with `messages.py feedback`, applies edits through the normal
 verify + fact-check pipeline, and marks items "addressed". Sending still needs the user's
@@ -24,6 +27,7 @@ import argparse
 import datetime as _dt
 import glob
 import hmac
+import importlib
 import json
 import os
 import secrets
@@ -40,7 +44,8 @@ MAX_BODY = 200_000
 
 
 def wave_messages(ac_dir):
-    """{id: (wave dir, verified body)} for every draft in every wave."""
+    """{id: (path of the user's edited text, verified body)} for every draft: each message of every wave,
+    and each meta-review draft (id meta-<num>, text in metareviews/<num>_draft.md)."""
     out = {}
     for w in sorted(glob.glob(os.path.join(ac_dir, "messages", "wave*.json"))):
         if w.endswith(".send_plan.json"):
@@ -48,7 +53,17 @@ def wave_messages(ac_dir):
         with open(w, encoding="utf-8") as f:
             wave = json.load(f)
         for m in wave.get("messages", []):
-            out[m["id"]] = (os.path.splitext(w)[0], m.get("body", ""))
+            out[m["id"]] = (os.path.join(os.path.splitext(w)[0], f"{m['id']}.edited.md"), m.get("body", ""))
+    for p in sorted(glob.glob(os.path.join(ac_dir, "metareviews", "*_draft.md"))):
+        num = os.path.basename(p).split("_")[0]
+        if num.isdigit():
+            with open(p, encoding="utf-8") as f:
+                out[f"meta-{num}"] = (p[:-len("_draft.md")] + "_draft.edited.md", f.read())
+    for p in sorted(glob.glob(os.path.join(ac_dir, "metareviews", "final", "*_draft.md"))):
+        num = os.path.basename(p).split("_")[0]
+        if num.isdigit():
+            with open(p, encoding="utf-8") as f:
+                out[f"final-{num}"] = (p[:-len("_draft.md")] + "_draft.edited.md", f.read())
     return out
 
 
@@ -75,6 +90,7 @@ def make_handler(args, token):
             if u.path == "/":
                 if not hmac.compare_digest(parse_qs(u.query).get("t", [""])[0], token):
                     return self._deny(403, "missing or wrong token: open the URL printed at start-up")
+                importlib.reload(hd)  # pick up changes to the page code without restarting (and changing the token)
                 ns = hd.parser().parse_args([args.dump_dir, "--out", os.path.join(args.ac_dir, "dashboard.html"),
                                              "--workspace-dir", args.ac_dir, "--title", args.title,
                                              *(["--boundary", str(args.boundary)] if args.boundary is not None else []),
@@ -113,19 +129,45 @@ def make_handler(args, token):
                 return self._deny(400, "bad comment")
             if text is not None and (not isinstance(text, str) or len(text) > 50_000):
                 return self._deny(400, "bad text")
-            wdir, body = msgs[mid]
-            edited_path = os.path.join(wdir, f"{mid}.edited.md")
+            preamble, closing = req.get("preamble"), req.get("closing")
+            for v in (preamble, closing):
+                if v is not None and (not isinstance(v, str) or len(v) > 10_000 or not mid.startswith("meta-")):
+                    return self._deny(400, "bad preamble or closing")
+            edited_path, body = msgs[mid]
             edited = bool(text) and text.strip() != body.strip()
             if edited:
                 with open(edited_path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(text.rstrip() + "\n")
             elif os.path.exists(edited_path) and text is None:
                 os.remove(edited_path)  # back to the verified text
+            pre_edited = clo_edited = False
+            if mid.startswith("meta-"):
+                # the preamble of the forum post that shares this draft (<num>-metareview): the post itself is never touched
+                num = mid[len("meta-"):]
+                pre_path = os.path.join(args.ac_dir, "metareviews", f"{num}_preamble.edited.md")
+                post = msgs.get(f"{num}-metareview")
+                current = hd.post_preamble(post[1]) if post else ""
+                pre_edited = bool(preamble) and preamble.strip() != current.strip()
+                if pre_edited:
+                    with open(pre_path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(preamble.strip() + "\n")
+                elif os.path.exists(pre_path) and preamble is None:
+                    os.remove(pre_path)
+                clo_path = os.path.join(args.ac_dir, "metareviews", f"{num}_closing.edited.md")
+                clo_now = hd.post_closing(post[1], body) if post else ""
+                clo_edited = bool(closing) and closing.strip() != clo_now.strip()
+                if clo_edited:
+                    with open(clo_path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(closing.strip() + "\n")
+                elif os.path.exists(clo_path) and closing is None:
+                    os.remove(clo_path)
             entry = {"ts": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), "id": mid, "status": status,
-                     "comment": comment or None, "edited": edited, "by": "user"}
+                     "comment": comment or None, "edited": edited, "preamble_edited": pre_edited,
+                     "closing_edited": clo_edited, "by": "user"}
             with open(os.path.join(args.ac_dir, "messages", "feedback.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            out = dict(entry, text=text if edited else None)
+            out = dict(entry, text=text if edited else None, preamble=preamble if pre_edited else None,
+                       closing=closing if clo_edited else None)
             data = json.dumps(out).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

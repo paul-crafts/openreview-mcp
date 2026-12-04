@@ -64,7 +64,7 @@ Use this structure. Copy guideline statements **verbatim** with their source (UR
 - invitation suffix: `Official_Review`; free-text fields: ...
 
 ## AC duties in this phase   (verbatim)
-## Meta-review   (form fields, length limits, required content, deadline; verbatim)
+## Meta-review   (form fields, length limits, required content, deadline; verbatim. Once the form is open, get the exact field names, options and limits with `get_meta_review_form` and copy them here)
 ## Policies   (LLM use by reviewers and ACs, confidentiality, page limit, late results; verbatim)
 - page limit for revisions (main-text pages): <int or UNKNOWN>   (used by pdf_extract.py --page-limit)
 - anonymity rules for authors (links, code, model hubs, comments) and what triggers desk rejection: <verbatim or UNKNOWN>   (for red_flags.py leads)
@@ -83,6 +83,6 @@ Use this structure. Copy guideline statements **verbatim** with their source (UR
 
 ## 4. Close
 
-- Show the user any gaps (for example "meta-review form fields unknown: paste the form when it opens").
+- Show the user any gaps (for example "meta-review form fields unknown: run `get_meta_review_form` when the form opens, or paste the form").
 - Suggest the next step: the `openreview-ac-sync` skill.
 - Gaps stay marked as `UNKNOWN` in the profile; never fill them from memory of another venue.

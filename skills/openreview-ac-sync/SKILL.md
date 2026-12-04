@@ -77,7 +77,8 @@ Links to third-party tools and datasets are expected. Check every lead by eye be
 python3 -I S/review_server.py --ac-dir <ws>/ac_discussion --dump-dir <new dump dir> --boundary <boundary> --title "<venue> AC batch"
 ```
 - It serves the same dashboard on `127.0.0.1` only, behind a random token; start it in the background and give the user the printed URL.
-- It opens on **Action items**: drafts to review, drafts with the user's comments, drafts the user is satisfied with (with the exact "send ..." line to paste in the chat), new reviewer replies since the last messages, and sent messages.
+- Meta-reviews are submitted with `submit_meta_review` (see `openreview-ac-metareview`), not from the dashboard.
+- It opens on **Action items**: meta-review drafts, drafts to review, drafts with the user's comments, drafts the user is satisfied with (with the exact "send ..." line to paste in the chat), new reviewer replies since the last messages, and sent messages.
 - On each draft, the user can edit the text, comment, and mark it Satisfied or Needs changes.
 - It writes only `ac_discussion/messages/feedback.jsonl` and `<wave dir>/<id>.edited.md`, never the verified `<id>.md`. It has no OpenReview access, and a click can never authorize a send.
 - Read the user's input with `messages.py feedback <wave>.json`.
@@ -99,6 +100,7 @@ python3 -I S/html_dashboard.py <new dump dir> --out <workspace>/ac_discussion/da
   3. where each reviewer stands and what to ask them, with each drafted message and its truth-check status: not fact-checked, fact-check failed (with the fact-checker's notes), fact-check outdated (edited since), verified, approved, or sent. The status comes from `messages/ledger.jsonl` and the `<id>.factcheck.json` reports;
   4. strengths;
   5. for the AC only: confidential author notes and the AC's own notes row;
+  5b. the meta-review draft, when `metareviews/<num>_draft.md` exists: editable like a message, with its fact-check status, the evidence per sentence and the TL;DR it comes from (`openreview-ac-metareview`);
   6. the full discussion thread, verbatim.
 
   A sidebar lists the papers, contested ones first.

@@ -2,6 +2,7 @@ import os
 import time
 import re
 import json
+import hashlib
 import html
 import string
 import datetime
@@ -5049,6 +5050,547 @@ def batch_post_forum_messages(
         "results": results,
         "errors": errors,
     }
+
+
+# --- Meta-review (the Area Chair's recommendation form) ---
+#
+# The form differs between venues (field names, recommendation options, confidence scales), so nothing
+# here hard-codes ICLR: the fields, their types, options, limits, the signature and the readers are all
+# read from the paper's Meta_Review invitation, and the caller passes a plain {field: value} dict.
+
+
+def _get_meta_review_invitation(
+    client: Any, venue_id: str, submission_number: int
+) -> Any:
+    """Find the paper's Meta_Review invitation (groups are Submission<N> or, for journals, Paper<N>)."""
+    prefixes = [
+        f"{venue_id}/Submission{submission_number}",
+        f"{venue_id}/Paper{submission_number}",
+    ]
+    for pfx in prefixes:
+        try:
+            inv = client.get_invitation(f"{pfx}/-/Meta_Review")
+            if inv:
+                return inv
+        except Exception:
+            continue
+    for pfx in prefixes:
+        try:
+            for inv in client.get_invitations(prefix=f"{pfx}/-/"):
+                low = inv.id.lower().replace("_", "")
+                if "metareview" in low and "revision" not in low:
+                    return inv
+        except Exception:
+            continue
+    raise ValueError(
+        f"Could not find a Meta_Review invitation for submission {submission_number} in venue '{venue_id}'."
+    )
+
+
+def _meta_review_note_spec(inv: Any) -> Dict[str, Any]:
+    return ((getattr(inv, "edit", None) or {}).get("note")) or {}
+
+
+def _meta_review_field_specs(inv: Any) -> List[Dict[str, Any]]:
+    """The form's fields as plain dicts: name, type, required, options, limits, description."""
+    content = _meta_review_note_spec(inv).get("content") or {}
+    specs: List[Dict[str, Any]] = []
+    for name, spec in content.items():
+        if not isinstance(spec, dict) or spec.get("delete"):
+            continue
+        value = spec.get("value")
+        param = value.get("param") if isinstance(value, dict) else None
+        entry: Dict[str, Any] = {
+            "name": name,
+            "order": spec.get("order", 999),
+            "description": spec.get("description", "") or "",
+        }
+        if param is None or "const" in param:
+            entry.update(
+                type="fixed",
+                required=False,
+                fixed_value=param.get("const") if param else value,
+            )
+        else:
+            raw_enum = param.get("enum") or []
+            entry.update(
+                type=param.get("type", "string"),
+                required=not param.get("optional", False),
+                options=[
+                    e
+                    if isinstance(e, dict) and "value" in e
+                    else {"value": e, "description": ""}
+                    for e in raw_enum
+                ]
+                or None,
+                min_length=param.get("minLength"),
+                max_length=param.get("maxLength"),
+                regex=param.get("regex"),
+                default=param.get("default"),
+            )
+        specs.append(entry)
+    return sorted(specs, key=lambda s: (s["order"], s["name"]))
+
+
+def _validate_meta_review_content(
+    specs: List[Dict[str, Any]], content: Dict[str, Any]
+) -> tuple:
+    """Check `content` against the form. Returns (clean {field: value}, errors, warnings)."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    clean: Dict[str, Any] = {}
+    by_name = {s["name"]: s for s in specs}
+    for key in content:
+        if key not in by_name or by_name[key]["type"] == "fixed":
+            errors.append(
+                f"Unknown field '{key}'. Fields of this form: "
+                + ", ".join(s["name"] for s in specs if s["type"] != "fixed")
+            )
+    for s in specs:
+        name, typ = s["name"], s["type"]
+        if typ == "fixed":
+            continue
+        given = content.get(name)
+        if given is None or given == "":
+            if s.get("default") is not None:
+                given = s["default"]
+                warnings.append(f"'{name}' not given: the form's default {given!r} is used.")
+            elif s["required"]:
+                hint = (
+                    " (one of: " + ", ".join(repr(o["value"]) for o in s["options"]) + ")"
+                    if s.get("options")
+                    else ""
+                )
+                errors.append(f"Missing required field '{name}'{hint}.")
+                continue
+            else:
+                continue
+        value = given
+        if typ == "integer":
+            if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, int):
+                errors.append(f"'{name}' must be an integer (got {given!r}).")
+                continue
+        elif typ in ("float", "number"):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                errors.append(f"'{name}' must be a number (got {given!r}).")
+                continue
+        elif typ == "boolean":
+            if not isinstance(value, bool):
+                errors.append(f"'{name}' must be true or false (got {given!r}).")
+                continue
+        elif typ.endswith("[]"):
+            if not isinstance(value, list):
+                errors.append(f"'{name}' must be a list (got {type(value).__name__}).")
+                continue
+        elif typ == "string":
+            if not isinstance(value, str):
+                errors.append(f"'{name}' must be text (got {type(value).__name__}).")
+                continue
+        else:
+            errors.append(f"'{name}' has type '{typ}', which this tool cannot submit.")
+            continue
+        if s.get("options"):
+            allowed = [o["value"] for o in s["options"]]
+            for item in value if typ.endswith("[]") else [value]:
+                if item not in allowed:
+                    errors.append(
+                        f"'{name}' = {item!r} is not an allowed option. Allowed: "
+                        + ", ".join(repr(a) for a in allowed)
+                        + "."
+                    )
+        if isinstance(value, str):
+            if s.get("max_length") is not None and len(value) > s["max_length"]:
+                errors.append(
+                    f"'{name}' is {len(value)} characters, over the limit of {s['max_length']}."
+                )
+            if s.get("min_length") is not None and len(value) < s["min_length"]:
+                errors.append(
+                    f"'{name}' is {len(value)} characters, under the minimum of {s['min_length']}."
+                )
+            if s.get("regex"):
+                try:
+                    if not re.search(s["regex"], value):
+                        warnings.append(
+                            f"'{name}' does not match the form's pattern {s['regex']!r} (checked with Python's regex dialect only, the server decides)."
+                        )
+                except re.error:
+                    pass
+        clean[name] = value
+    return clean, errors, warnings
+
+
+def _signature_allowed(inv: Any, sig: str) -> Optional[bool]:
+    """Whether `sig` may sign this invitation's edits (None when the invitation does not say)."""
+    spec = (getattr(inv, "edit", None) or {}).get("signatures")
+    if isinstance(spec, list):
+        return sig in spec
+    param = spec.get("param") if isinstance(spec, dict) else None
+    if not param:
+        return None
+    items = param.get("items")
+    if items:
+        for it in items:
+            if it.get("value") == sig:
+                return True
+            if "prefix" in it:
+                try:
+                    if re.fullmatch(it["prefix"], sig) or sig.startswith(
+                        it["prefix"].replace(".*", "")
+                    ):
+                        return True
+                except re.error:
+                    pass
+        return False
+    if param.get("regex"):
+        try:
+            return bool(re.fullmatch(param["regex"], sig))
+        except re.error:
+            return None
+    return None
+
+
+def _ms_iso(ms: Optional[float]) -> Optional[str]:
+    if not ms:
+        return None
+    return datetime.datetime.fromtimestamp(
+        ms / 1000, tz=datetime.timezone.utc
+    ).isoformat()
+
+
+def _is_closed_submission(sub: Any) -> bool:
+    venueid = str(_get_field(sub, "venueid", ""))
+    return _is_withdrawn(sub) or "Desk_Rejected" in venueid
+
+
+def _meta_review_context(client: Any, venue_id: str, sub: Any) -> Dict[str, Any]:
+    """Everything known about one paper's meta-review form: invitation, fields, signature, readers, existing note."""
+    n = sub.number
+    inv = _get_meta_review_invitation(client, venue_id, n)
+    note_spec = _meta_review_note_spec(inv)
+    sig = _discover_ac_signature(client, venue_id, n)
+    now_ms = time.time() * 1000
+    is_open = not (
+        (inv.cdate and now_ms < inv.cdate) or (inv.expdate and now_ms > inv.expdate)
+    )
+    readers_spec = note_spec.get("readers")
+    if isinstance(readers_spec, list):
+        readers: Optional[List[str]] = [
+            sig if isinstance(r, str) and r.startswith("${") and "signatures" in r else r
+            for r in readers_spec
+        ]
+    else:
+        readers = None  # the AC chooses them (param-based form)
+    existing: List[Any] = []
+    lookup_error = None
+    try:
+        existing = client.get_notes(invitation=inv.id, forum=sub.forum or sub.id)
+    except Exception as e:  # reported, not fatal: the dry run shows it
+        lookup_error = str(e)
+    return {
+        "number": n,
+        "submission": sub,
+        "invitation": inv,
+        "note_spec": note_spec,
+        "specs": _meta_review_field_specs(inv),
+        "signature": sig,
+        "signature_allowed": _signature_allowed(inv, sig),
+        "is_open": is_open,
+        "start_date": _ms_iso(inv.cdate),
+        "due_date": _ms_iso(getattr(inv, "duedate", None)),
+        "expiry_date": _ms_iso(inv.expdate),
+        "readers": readers,
+        "readers_param": readers is None,
+        "nonreaders": note_spec.get("nonreaders") if isinstance(note_spec.get("nonreaders"), list) else None,
+        "existing": existing,
+        "lookup_error": lookup_error,
+    }
+
+
+def _note_summary(note: Any) -> Dict[str, Any]:
+    content = getattr(note, "content", {}) or {}
+    return {
+        "id": note.id,
+        "signatures": getattr(note, "signatures", None),
+        "readers": getattr(note, "readers", None),
+        "modified": _ms_iso(getattr(note, "mdate", None) or getattr(note, "tmdate", None)),
+        "content": {
+            k: (v.get("value") if isinstance(v, dict) else v) for k, v in content.items()
+        },
+    }
+
+
+def _form_view(specs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    view = []
+    for s in specs:
+        row = {k: s[k] for k in ("name", "type", "required") if k in s}
+        if s["type"] == "fixed":
+            row["fixed_value"] = s.get("fixed_value")
+        else:
+            for k in ("options", "min_length", "max_length", "regex", "default"):
+                if s.get(k) is not None:
+                    row[k] = s[k]
+        if s.get("description"):
+            row["description"] = s["description"][:400]
+        view.append(row)
+    return view
+
+
+def _meta_review_plan_hash(
+    ctx: Dict[str, Any], content: Dict[str, Any], note_id: Optional[str]
+) -> str:
+    payload = {
+        "invitation": ctx["invitation"].id,
+        "signature": ctx["signature"],
+        "note_id": note_id,
+        "content": content,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def _load_content_files(content_files: Optional[Dict[str, str]]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for field, path in (content_files or {}).items():
+        p = os.path.expanduser(str(path))
+        if not os.path.isfile(p):
+            raise ValueError(f"content_files['{field}']: no such file: {path}")
+        if os.path.getsize(p) > 200_000:
+            raise ValueError(f"content_files['{field}']: file is larger than 200 kB: {path}")
+        with open(p, encoding="utf-8") as f:
+            out[field] = f.read().strip()
+    return out
+
+
+@mcp.tool()
+@retry_on_429()
+def get_meta_review_form(
+    venue_id: str,
+    submission_id_or_number: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Show the Area Chair's meta-review form and the meta-review already submitted, if any.
+
+    With a paper: the form's fields (type, required, allowed options, length limits), the signature
+    the AC would sign with, who can read the note, the open and close dates, and the existing note
+    (id and content). Without a paper: one row per assigned paper with the invitation status and the
+    existing note's id and short values (for example the recommendation).
+
+    Args:
+        venue_id: Venue ID (e.g. 'ICLR.cc/2027/Conference').
+        submission_id_or_number: Optional paper number (e.g. 5963), note ID, or URL.
+    """
+    client = get_client()
+    if submission_id_or_number is None:
+        rows = []
+        for s in _get_assigned_submissions(client, venue_id, "Area_Chairs"):
+            row: Dict[str, Any] = {
+                "number": s.number,
+                "id": s.id,
+                "title": _get_field(s, "title", "No Title"),
+            }
+            if _is_closed_submission(s):
+                row["status"] = "withdrawn or desk rejected: skip"
+                rows.append(row)
+                continue
+            try:
+                ctx = _meta_review_context(client, venue_id, s)
+                row.update(
+                    invitation=ctx["invitation"].id,
+                    is_open=ctx["is_open"],
+                    expiry_date=ctx["expiry_date"],
+                    submitted=bool(ctx["existing"]),
+                    note_id=ctx["existing"][0].id if ctx["existing"] else None,
+                    short_values={
+                        k: v
+                        for k, v in (
+                            _note_summary(ctx["existing"][0])["content"] if ctx["existing"] else {}
+                        ).items()
+                        if not isinstance(v, str) or len(v) <= 60
+                    },
+                )
+            except Exception as e:
+                row["error"] = str(e)
+            rows.append(row)
+        return {"venue_id": venue_id, "papers": rows}
+
+    sub = _resolve_submission(client, venue_id, submission_id_or_number)
+    ctx = _meta_review_context(client, venue_id, sub)
+    return {
+        "venue_id": venue_id,
+        "paper_number": ctx["number"],
+        "submission_id": sub.id,
+        "title": _get_field(sub, "title", "No Title"),
+        "closed_submission": _is_closed_submission(sub),
+        "invitation": ctx["invitation"].id,
+        "is_open": ctx["is_open"],
+        "start_date": ctx["start_date"],
+        "due_date": ctx["due_date"],
+        "expiry_date": ctx["expiry_date"],
+        "signature": ctx["signature"],
+        "signature_allowed": ctx["signature_allowed"],
+        "readers": ctx["readers"] if ctx["readers"] is not None else "chosen by the AC (pass `readers`)",
+        "nonreaders": ctx["nonreaders"],
+        "fields": _form_view(ctx["specs"]),
+        "existing_notes": [_note_summary(n) for n in ctx["existing"]],
+        "lookup_error": ctx["lookup_error"],
+    }
+
+
+@mcp.tool()
+@retry_on_429()
+def submit_meta_review(
+    venue_id: str,
+    submission_id_or_number: Any,
+    content: Optional[Dict[str, Any]] = None,
+    content_files: Optional[Dict[str, str]] = None,
+    note_id: Optional[str] = None,
+    readers: Optional[List[str]] = None,
+    signature: Optional[str] = None,
+    dry_run: bool = True,
+    confirm_sha256: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Submit (or update) the Area Chair's meta-review for one paper, through the paper's Meta_Review form.
+
+    The form is read from the venue, so this works for any conference: pass the fields as a plain
+    {field: value} dict (use get_meta_review_form to see the field names, types and allowed options).
+    Long texts can be read from local files with `content_files` ({field: path}) so the exact verified
+    text is posted without retyping it.
+
+    Two-step safety: the call is a dry run by default and returns `content_sha256` with the full text,
+    the signature, the readers, whether the form is open, and any problems. To post, repeat the same
+    call with dry_run=False and confirm_sha256 set to that value (it binds the paper, the signature
+    and every field, so a changed text cannot slip through). This is visible to the program chairs and
+    senior area chairs: only post after the user has approved the previewed text.
+
+    A paper allows one meta-review. If one exists, the dry run reports its id and a new post is refused
+    unless `note_id` is that id (then the existing note is edited).
+
+    Args:
+        venue_id: Venue ID (e.g. 'ICLR.cc/2027/Conference').
+        submission_id_or_number: Paper number (e.g. 5963), note ID, or URL.
+        content: {field: value} for the form's fields (e.g. {"metareview": "...", "recommendation": "Reject", "confidence": 4}).
+        content_files: {field: local file path} for text fields; read as UTF-8 and stripped. A field may be in either `content` or `content_files`, not both.
+        note_id: Id of the existing meta-review note, to update it instead of creating one.
+        readers: Only for forms that let the AC choose readers; otherwise the invitation fixes them.
+        signature: Optional signature group. If None, the paper's anonymized AC group is discovered.
+        dry_run: If True (default), validate and preview without posting.
+        confirm_sha256: Required when dry_run is False: the `content_sha256` of the approved dry run.
+
+    Returns:
+        Dict with status ('preview', 'invalid' or 'success'), the form check, and the note id when posted.
+    """
+    client = get_client()
+    file_content = _load_content_files(content_files)
+    both = set(file_content) & set(content or {})
+    if both:
+        raise ValueError(f"Fields given in both `content` and `content_files`: {sorted(both)}")
+    merged = {**(content or {}), **file_content}
+
+    sub = _resolve_submission(client, venue_id, submission_id_or_number)
+    ctx = _meta_review_context(client, venue_id, sub)
+    if signature and signature.strip():
+        ctx["signature"] = signature.strip()
+        ctx["signature_allowed"] = _signature_allowed(ctx["invitation"], ctx["signature"])
+    clean, errors, warnings = _validate_meta_review_content(ctx["specs"], merged)
+
+    if _is_closed_submission(sub):
+        errors.append("This submission is withdrawn or desk rejected: do not submit a meta-review.")
+    if not ctx["is_open"]:
+        errors.append(
+            f"The Meta_Review form is not open (starts {ctx['start_date']}, closes {ctx['expiry_date']})."
+        )
+    if ctx["signature_allowed"] is False:
+        errors.append(
+            f"Signature '{ctx['signature']}' is not allowed by the invitation (are you this paper's Area Chair?)."
+        )
+    existing_ids = [n.id for n in ctx["existing"]]
+    if ctx["lookup_error"]:
+        warnings.append(f"Could not check for an existing meta-review: {ctx['lookup_error']}")
+    if existing_ids and not note_id:
+        errors.append(
+            f"A meta-review already exists ({existing_ids[0]}). Pass note_id='{existing_ids[0]}' to update it."
+        )
+    if note_id and existing_ids and note_id not in existing_ids:
+        errors.append(f"note_id '{note_id}' is not the existing meta-review ({existing_ids[0]}).")
+    if note_id and not existing_ids and not ctx["lookup_error"]:
+        errors.append(f"note_id '{note_id}' was not found under {ctx['invitation'].id}.")
+    note_spec = ctx["note_spec"]
+    resolved_readers = None
+    if ctx["readers_param"]:
+        if not readers:
+            errors.append("This form lets the AC choose the readers: pass `readers`.")
+        else:
+            resolved_readers = list(readers)
+    elif readers:
+        warnings.append("`readers` ignored: the invitation fixes the readers of this note.")
+
+    digest = _meta_review_plan_hash(ctx, clean, note_id)
+    report = {
+        "paper_number": ctx["number"],
+        "submission_id": sub.id,
+        "paper_title": _get_field(sub, "title", "No Title"),
+        "invitation": ctx["invitation"].id,
+        "action": "update" if note_id else "create",
+        "note_id": note_id,
+        "signature": ctx["signature"],
+        "readers": resolved_readers or ctx["readers"],
+        "is_open": ctx["is_open"],
+        "expiry_date": ctx["expiry_date"],
+        "content": clean,
+        "content_sha256": digest,
+        "existing_note": _note_summary(ctx["existing"][0]) if ctx["existing"] else None,
+        "warnings": warnings,
+        "errors": errors,
+    }
+    if dry_run:
+        report["status"] = "invalid" if errors else "preview"
+        report["message"] = (
+            "Problems found, nothing posted." if errors else
+            "Dry run successful. Nothing was posted. To post, repeat the call with dry_run=False and "
+            f"confirm_sha256='{digest}'."
+        )
+        return report
+    if errors:
+        raise ValueError("Not submitted: " + " | ".join(errors))
+    if confirm_sha256 != digest:
+        raise ValueError(
+            "confirm_sha256 does not match this submission (content_sha256 is "
+            f"{digest}). Run the dry run again and confirm its hash."
+        )
+
+    note_kwargs: Dict[str, Any] = {
+        "content": {k: {"value": v} for k, v in clean.items()}
+    }
+    if note_id:
+        note_kwargs["id"] = note_id
+    # Only the fields the invitation leaves to the poster: forum, replyto, readers and writers are
+    # normally fixed by the invitation, and sending them anyway can be rejected.
+    if isinstance(note_spec.get("forum"), dict):
+        note_kwargs["forum"] = sub.forum or sub.id
+    if isinstance(note_spec.get("replyto"), dict):
+        note_kwargs["replyto"] = sub.id
+    if resolved_readers:
+        note_kwargs["readers"] = resolved_readers
+    if isinstance(note_spec.get("writers"), dict):
+        note_kwargs["writers"] = [venue_id, ctx["signature"]]
+    edit_response = client.post_note_edit(
+        invitation=ctx["invitation"].id,
+        signatures=[ctx["signature"]],
+        note=Note(**note_kwargs),
+    )
+    note_res = edit_response.get("note", {}) if isinstance(edit_response, dict) else {}
+    report.update(
+        status="success",
+        note_id=note_res.get("id") or (edit_response.get("id") if isinstance(edit_response, dict) else None),
+        message="Meta-review posted. Run get_meta_review_form to read it back.",
+    )
+    return report
 
 
 if __name__ == "__main__":

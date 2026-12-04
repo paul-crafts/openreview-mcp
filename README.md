@@ -14,6 +14,7 @@ A powerful [Model Context Protocol](https://modelcontextprotocol.io/) server for
 - **List Assigned Submissions**: Get details of all papers you are chairing.
 - **Review Status Reports**: Real-time tracking of review progress.
 - **Initial Checks**: Inspect status, form schemas, and fill/submit desk-rejection initial checks for assigned papers individually or in batch (`get_initial_check_status`, `submit_initial_check`, `batch_submit_initial_checks`).
+- **Meta-Reviews**: Read any venue's meta-review form and submit or update the AC's meta-review from a plain `{field: value}` dict (`get_meta_review_form`, `submit_meta_review`). The fields, options, limits, signature and readers come from the paper's invitation, so nothing is venue-specific. The call is a dry run by default, and posting needs the hash of the approved preview.
 - **Role-Specific Updates**: Tools for ACs, Reviewers, and Authors to fetch recent forum activity (`get_ac_updates`, etc.).
 - **Inbox Summary**: A high-density, token-efficient summary of all recent activity across assigned papers (`get_inbox_summary`).
 - **Time-Based Filtering**: Use `since='1d'` or `since='2h'` to fetch only the latest updates for automated monitoring.
@@ -81,7 +82,7 @@ Design rules:
    6. review with the user (escaped review file and dashboard);
    7. send the threads, then the emails, with `send-plan`, `print-args`, `gate` and `log-sent`.
 5. **Follow-up:** sync every 2 or 3 days; when the deadline nears, run a `--wave-goal final` wave asking for explicit accept or reject.
-6. **`openreview-ac-metareview`:** a verbatim TL;DR, then the AC writes the meta-review and the skill audits it.
+6. **`openreview-ac-metareview`:** a verbatim TL;DR, then the AC writes the meta-review and the skill audits it. When it is final, `get_meta_review_form` shows the venue's form and `submit_meta_review` posts it (dry run first, then a hash-confirmed post, only after the AC approves the exact text).
 
 To use the skills without installing the plugin, symlink them into Claude Code:
 ```bash

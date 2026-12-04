@@ -37,6 +37,10 @@ The primary goal for an AC is to ensure reviews are submitted on time.
    - Use `batch_post_forum_messages(venue_id, comment, submissions=None, dry_run=True)` to message all (or selected) papers in the AC batch using placeholders like `{number}`, `{title}`, `{paper_id}`, `{forum_url}`.
    - **Safety First**: Always run with `dry_run=True` (default) first and request explicit verbal confirmation before setting `dry_run=False`.
 
+6b. **Meta-reviews (the AC's recommendation form)**:
+   - Use `get_meta_review_form(venue_id[, paper])` to see the venue's fields, allowed options, limits, signature, readers and any meta-review already submitted.
+   - Use `submit_meta_review(venue_id, paper, content={...}, content_files={...}, dry_run=True)` to validate and preview. To post, repeat with `dry_run=False` and `confirm_sha256` set to the preview's `content_sha256`. An existing meta-review is updated only with `note_id`. Never use the forum-message tools for a meta-review.
+
 7. **Bidding**:
    - `get_bidding_info(venue_id, role='Area_Chairs')` to see papers and current bids.
    - `place_bid(venue_id, submission_id, bid, role='Area_Chairs')` to update interest.

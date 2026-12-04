@@ -5471,6 +5471,9 @@ def submit_meta_review(
     A paper allows one meta-review. If one exists, the dry run reports its id and a new post is refused
     unless `note_id` is that id (then the existing note is edited).
 
+    Rate limits: call this for one paper at a time, never in parallel, and leave about 45 seconds
+    between real posts. Stop on the first error instead of retrying.
+
     Args:
         venue_id: Venue ID (e.g. 'ICLR.cc/2027/Conference').
         submission_id_or_number: Paper number (e.g. 5963), note ID, or URL.

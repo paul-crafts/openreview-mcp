@@ -68,8 +68,32 @@ def ledger_entries(path):
     return out
 
 
+def _extract_text_parts(content):
+    if isinstance(content, str):
+        return [content]
+    return [c.get("text", "") for c in (content or []) if isinstance(c, dict) and c.get("type") == "text"]
+
+
+def _is_genuine_user_text(t):
+    return bool(t) and not any(
+        tag in t
+        for tag in (
+            "<agent-message",
+            "<task-notification",
+            "[SYSTEM NOTIFICATION",
+            "tool_use_id",
+            "<local-command",
+            "<command-name>",
+        )
+    )
+
+
 def genuine_user_texts(transcript_path):
-    """Text the user actually typed (not tool results, agent reports or system notices)."""
+    """Text the user actually typed (not tool results, agent reports or system notices).
+
+    Supports both Claude Code JSONL transcripts (type == "user") and Pi session JSONL
+    files (type == "message" with message.role == "user").
+    """
     texts = []
     if not transcript_path or not os.path.exists(transcript_path):
         return texts
@@ -79,17 +103,19 @@ def genuine_user_texts(transcript_path):
                 o = json.loads(ln)
             except json.JSONDecodeError:
                 continue
-            if o.get("type") != "user" or o.get("isMeta") or o.get("isSidechain"):
-                continue
+            entry_type = o.get("type")
             msg = o.get("message") or {}
-            content = msg.get("content")
-            parts = [content] if isinstance(content, str) else [
-                c.get("text", "") for c in (content or []) if isinstance(c, dict) and c.get("type") == "text"]
-            for t in parts:
-                if not t or any(tag in t for tag in ("<agent-message", "<task-notification", "[SYSTEM NOTIFICATION",
-                                                       "tool_use_id", "<local-command", "<command-name>")):
+            if entry_type == "user":
+                if o.get("isMeta") or o.get("isSidechain"):
                     continue
-                texts.append(t)
+                content = msg.get("content")
+            elif entry_type == "message" and msg.get("role") == "user":
+                content = msg.get("content")
+            else:
+                continue
+            for t in _extract_text_parts(content):
+                if _is_genuine_user_text(t):
+                    texts.append(t)
     return texts
 
 
@@ -132,7 +158,12 @@ def main():
               f"'send {v.get('id')}', run `messages.py approve --ids {v.get('id')}`.")
     mid, paper = str(v.get("id")), str(v.get("paper"))
 
-    users = genuine_user_texts(data.get("transcript_path"))
+    raw_user_texts = data.get("user_texts")
+    if isinstance(raw_user_texts, list):
+        users = [t for t in raw_user_texts if isinstance(t, str) and _is_genuine_user_text(t)]
+    else:
+        transcript = data.get("transcript_path") or os.environ.get("PI_SESSION_FILE")
+        users = genuine_user_texts(transcript)
     if not any(re.search(r"\bsend\b", t, re.I) and mid in t for t in users):
         block(f"no message from the user in this session says 'send' together with the id {mid}. Ask the user to "
               f"approve it explicitly by id.")

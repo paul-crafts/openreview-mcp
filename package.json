@@ -1,0 +1,29 @@
+{
+  "name": "openreview-mcp",
+  "version": "0.1.0",
+  "description": "Area Chair workflow skills and send-gate extension for the OpenReview MCP server.",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "openreview",
+    "area-chair",
+    "peer-review",
+    "meta-review"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/send-gate.ts"
+    ],
+    "skills": [
+      "./skills/openreview-ac-venue-setup",
+      "./skills/openreview-ac-sync",
+      "./skills/openreview-ac-dossier",
+      "./skills/openreview-ac-messages",
+      "./skills/openreview-ac-metareview",
+      "./skills/openreview-venue-tmlr"
+    ]
+  }
+}

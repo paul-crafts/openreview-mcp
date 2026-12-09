@@ -7,7 +7,7 @@ description: Set up an Area Chair workspace for an OpenReview venue by collectin
 
 Procedures differ by conference and year: rating scales, discussion phases, who can see what, meta-review fields, LLM policies. Every other `openreview-ac-*` skill reads `venue_profile.md` instead of assuming ICLR, NeurIPS or ICML conventions. This skill writes that file.
 
-**Workspace**: the folder the user runs Claude from (for example `~/git/Conferences/ICLR2027`), unless they name another one. `venue_profile.md` goes at its root.
+**Workspace**: the folder the user runs their agent (Claude Code or Pi) from (for example `~/git/Conferences/ICLR2027`), unless they name another one. `venue_profile.md` goes at its root.
 
 **Requires** the `openreview` MCP server (`mcp__openreview__*` tools). If they are unavailable, stop and tell the user to register it.
 

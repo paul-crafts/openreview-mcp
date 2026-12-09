@@ -42,9 +42,9 @@ A powerful [Model Context Protocol](https://modelcontextprotocol.io/) server for
 - **Batch Download Attachments**: Download attachments (e.g., all author rebuttals) across all assigned papers for Reviewers or ACs (`download_batch_attachments`).
 - **Batch Download PDFs**: Download full paper PDFs for assigned papers (`download_batch_pdfs`).
 
-## 🧭 Area Chair Workflow Skills (Claude Code)
+## 🧭 Area Chair Workflow Skills (Pi & Claude Code)
 
-`skills/` holds conference-agnostic Agent Skills for the discussion and decision phases. `.claude-plugin/plugin.json` packages them as the `openreview` plugin.
+`skills/` holds conference-agnostic Agent Skills for the discussion and decision phases. `package.json` + `extensions/send-gate.ts` package them as a native **Pi package**, and `.claude-plugin/plugin.json` packages them as the `openreview` **Claude Code plugin**.
 
 | skill | use it to |
 |---|---|
@@ -65,7 +65,7 @@ Design rules:
 
   It also requires an independent fact-checker's pass for the exact text, and then records "verified" in `ac_discussion/messages/ledger.jsonl`.
 - **Fair to the paper.** Only verified concerns are presented, partly true ones get pushback with PDF evidence, and reviewers are pointed to author replies they have not answered.
-- **The send gate (`hooks/send_gate.py`, registered in `hooks/hooks.json`).** A PreToolUse hook on the OpenReview send tools. It blocks a real send unless the exact text and subject are verified and approved in the ledger, the user's own message names the id with "send", and the target is right (the paper's invitation or forum, the anonymous Area_Chair signature, the verified recipients, no Authors readers). Bulk send tools are always blocked. Without the plugin installed, run it by hand before a send: `python3 -I hooks/send_gate.py <<< '<tool-call JSON>'` (exit 0 = allowed).
+- **The send gate (`hooks/send_gate.py`, registered in `extensions/send-gate.ts` for Pi and `hooks/hooks.json` for Claude Code).** A `tool_call` / `PreToolUse` gate on the OpenReview send tools. It blocks a real send unless the exact text and subject are verified and approved in the ledger, the user's own message names the id with "send", and the target is right (the paper's invitation or forum, the anonymous Area_Chair signature, the verified recipients, no Authors readers). Bulk send tools are always blocked. Without the package/plugin installed, run it by hand before a send: `python3 -I hooks/send_gate.py <<< '<tool-call JSON>'` (exit 0 = allowed).
 - **Scripts are stdlib-only Python**, run with `python3 -I`. They need poppler (`pdftotext`, `pdfinfo`) for the PDF steps.
 
 ### Discussion-phase playbook (one pass, any OpenReview venue)
@@ -107,6 +107,23 @@ Set the following environment variables in your MCP client (e.g., Claude Desktop
 - `OPENREVIEW_USERNAME`: Your OpenReview email address.
 - `OPENREVIEW_PASSWORD`: Your OpenReview password.
 - `OPENREVIEW_BASEURL`: (Optional) Defaults to `https://api2.openreview.net`.
+
+### Pi Configuration
+
+Register the MCP server and install the repo as a Pi package (loads all skills and the `extensions/send-gate.ts` send gate):
+
+```bash
+pi mcp add openreview \
+  --description "OpenReview Area Chair, Reviewer, and Author tools" \
+  --env OPENREVIEW_USERNAME="your_email@example.com" \
+  --env OPENREVIEW_PASSWORD="your_secure_password" \
+  -- python3 -m openreview_mcp.main
+
+# Install skills + native send-gate extension
+pi install /path/to/openreview-mcp
+```
+
+Verify with `pi mcp list` and `pi list`.
 
 ### Claude Desktop Configuration
 

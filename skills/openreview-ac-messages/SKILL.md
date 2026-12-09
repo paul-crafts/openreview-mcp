@@ -113,8 +113,8 @@ Run `verify` without `--no-factcheck`. Passing texts get a `verified` event in `
    - Then run `python3 -I S/messages.py send-plan <wave>.json --signatures <that file> --venue <venue id> --ids <id1>,<id2>`. It writes the exact MCP arguments, threads first and emails last.
 4. **Dry run** each call. Get its arguments with `print-args --id <id> --dry-run` and call the tool with exactly those. Check the signature, readers (no Authors), invitation and parent group.
 5. **Gate.**
-   - With the plugin installed, the PreToolUse hook `hooks/send_gate.py` runs on every real send.
-   - Without it, run `python3 -I S/messages.py gate <wave>.json --ids <id1>,<id2> --transcript <this session's .jsonl>` and send only on PASS.
+   - With the Claude Code plugin (`hooks/hooks.json`) or the Pi package (`extensions/send-gate.ts`) installed, the send gate (`hooks/send_gate.py`) runs automatically on every real send.
+   - Without it, run `python3 -I S/messages.py gate <wave>.json --ids <id1>,<id2> --transcript <this session's .jsonl>` (in Pi, `$PI_SESSION_FILE` is also read automatically) and send only on PASS.
    - The gate blocks a send if:
      - the text was already sent, or was never verified and then approved;
      - no message from the user says "send" with that id;

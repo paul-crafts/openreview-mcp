@@ -68,6 +68,7 @@ For the reviewer-AC discussion and decision phases, the `skills/openreview-ac-*`
 3. **Deadlines**: `get_venue_deadlines(venue_id)` to prioritize tasks.
 4. **Staying Current**: `get_discussion_updates(venue_id)` to check for new author rebuttals or AC comments in your forums.
 5. **Rebuttals & Attachments**: When reviewing author rebuttals or supplementary materials, use `download_submission_attachments(submission_id_or_url, attachment_type='rebuttal')` for a single paper (accepts forum URLs directly), or `download_batch_attachments(venue_id, role='Reviewers', attachment_type='rebuttal')` to batch download all rebuttals for your assigned papers.
+   To compare versions (e.g. camera-ready against the reviewed revision), use `list_submission_revisions`, then `download_submission_revisions`; the other download tools only return the current file.
 
 ### Author - "The Paper Owner"
 1. **Tracking**: `get_my_submissions(venue_id)` to see the status of your papers.

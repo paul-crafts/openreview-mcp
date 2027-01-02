@@ -3234,6 +3234,169 @@ def download_submission_attachments(
     }
 
 
+@retry_on_429()
+def _get_edit_attachment(edit_id: str, field_name: str) -> bytes:
+    """Download a file as it was in one note edit.
+
+    `/attachment` and `/pdf` only serve the note's current file. Earlier
+    versions are served per edit, which openreview-py does not wrap.
+    """
+    client = get_client()
+    response = client.session.get(
+        f"{client.baseurl}/notes/edits/attachment",
+        params={"id": edit_id, "name": field_name},
+        headers=client.headers,
+    )
+    if response.status_code != 200:
+        try:
+            error = response.json()
+        except ValueError:
+            error = {"message": response.text[:300]}
+        error.setdefault("status", response.status_code)
+        raise OpenReviewException(error)
+    return response.content
+
+
+def _file_revisions(client: Any, note_id: str) -> List[Dict[str, Any]]:
+    """Edits of a note that set at least one file field, oldest first."""
+    revisions: List[Dict[str, Any]] = []
+    previous: Dict[str, str] = {}
+    for edit in client.get_note_edits(note_id=note_id, sort="tcdate:asc"):
+        files = {
+            att["field_name"]: att["value"]
+            for att in _extract_note_attachments(edit.note)
+        }
+        if not files:
+            continue
+        invitation = edit.invitation or ""
+        revisions.append(
+            {
+                "edit_id": edit.id,
+                "date": _ms_iso(edit.tcdate),
+                "invitation": invitation.split("/-/")[-1],
+                "signatures": edit.signatures,
+                "files": files,
+                "changed": [f for f, v in files.items() if previous.get(f) != v],
+            }
+        )
+        previous.update(files)
+    return revisions
+
+
+@mcp.tool()
+@retry_on_429()
+def list_submission_revisions(submission_id_or_url: str) -> Dict[str, Any]:
+    """
+    List the file revisions of a submission, oldest first: when each PDF or
+    attachment was uploaded, by whom, and under which invitation (e.g.
+    'Submission', 'Revision', 'Camera_Ready_Revision').
+
+    Args:
+        submission_id_or_url: The OpenReview submission/forum ID or forum URL.
+
+    Returns:
+        Dict with `revisions`, each holding `edit_id`, `date`, `invitation`,
+        `signatures`, `files` (field name to stored path) and `changed` (the
+        fields whose file differs from the previous revision).
+    """
+    client = get_client()
+    sub_id = _parse_submission_id(submission_id_or_url)
+    return {"submission_id": sub_id, "revisions": _file_revisions(client, sub_id)}
+
+
+@mcp.tool()
+@retry_on_429()
+def download_submission_revisions(
+    submission_id_or_url: str,
+    field_name: str = "pdf",
+    edit_ids: Optional[List[str]] = None,
+    output_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Download earlier and current versions of a submission's file, e.g. to
+    compare a camera-ready PDF with the revision that was reviewed.
+    download_submission_attachments only returns the current version.
+
+    Args:
+        submission_id_or_url: The OpenReview submission/forum ID or forum URL.
+        field_name: File field to download: 'pdf' (default),
+            'supplementary_material', etc.
+        edit_ids: Revisions to download, as returned by
+            list_submission_revisions. Defaults to every revision in which the
+            file changed.
+        output_dir: Target directory. Defaults to
+            'downloads/<sanitized_venue>/paper_<number>_revisions'.
+    """
+    client = get_client()
+    sub_id = _parse_submission_id(submission_id_or_url)
+    submission = client.get_note(sub_id)
+    revisions = [
+        r for r in _file_revisions(client, sub_id) if field_name in r["files"]
+    ]
+
+    if edit_ids:
+        unknown = set(edit_ids) - {r["edit_id"] for r in revisions}
+        selected = [r for r in revisions if r["edit_id"] in edit_ids]
+    else:
+        unknown = set()
+        selected = [r for r in revisions if field_name in r["changed"]]
+
+    if unknown or not selected:
+        return {
+            "status": "not_found",
+            "message": (
+                f"No '{field_name}' revision found for {sorted(unknown) or sub_id}."
+            ),
+            "submission_id": sub_id,
+            "available_edit_ids": [r["edit_id"] for r in revisions],
+            "downloaded": [],
+            "failed": [],
+        }
+
+    number = submission.number if submission.number is not None else sub_id
+    if not output_dir:
+        venue_id = str(_get_field(submission, "venueid"))
+        safe_venue = re.sub(r"[^a-zA-Z0-9_\-]", "_", venue_id) or "attachments"
+        output_dir = os.path.join("downloads", safe_venue, f"paper_{number}_revisions")
+    os.makedirs(output_dir, exist_ok=True)
+
+    downloaded = []
+    failed = []
+    for rev in selected:
+        value = rev["files"][field_name]
+        ext = value.rsplit(".", 1)[-1] if "." in value else "pdf"
+        day = (rev["date"] or "")[:10]
+        filename = _sanitize_filename_component(
+            f"paper_{number}_{field_name}_{day}_{rev['invitation']}_{rev['edit_id']}",
+            max_len=150,
+        )
+        file_path = os.path.join(output_dir, f"{filename}.{ext}")
+        entry = {k: rev[k] for k in ("edit_id", "date", "invitation")}
+        try:
+            data = _get_edit_attachment(rev["edit_id"], field_name)
+            with open(file_path, "wb") as f:
+                f.write(data)
+            downloaded.append(
+                {
+                    **entry,
+                    "file_path": os.path.abspath(file_path),
+                    "size_bytes": len(data),
+                }
+            )
+        except Exception as e:
+            failed.append({**entry, "error": str(e)})
+
+    return {
+        "status": "completed" if not failed else ("partial" if downloaded else "failed"),
+        "message": f"Downloaded {len(downloaded)} revision(s). Failed: {len(failed)}.",
+        "submission_id": sub_id,
+        "number": number,
+        "output_dir": os.path.abspath(output_dir),
+        "downloaded": downloaded,
+        "failed": failed,
+    }
+
+
 @mcp.tool()
 @retry_on_429()
 def download_batch_attachments(
